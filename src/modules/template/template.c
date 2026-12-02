@@ -53,13 +53,15 @@ static char *resolve_placeholder(const char *placeholder,
   const char *dot = strrchr(placeholder, '.');
 
   if (dot && dot != placeholder) {
-    strncpy(key, placeholder, dot - placeholder);
-    key[dot - placeholder] = '\0';
-    strncpy(format, dot + 1, sizeof(format) - 1);
-    format[sizeof(format) - 1] = '\0';
+    size_t key_length = (size_t)(dot - placeholder);
+    if (key_length >= sizeof(key)) {
+      key_length = sizeof(key) - 1;
+    }
+    memcpy(key, placeholder, key_length);
+    key[key_length] = '\0';
+    snprintf(format, sizeof(format), "%s", dot + 1);
   } else {
-    strncpy(key, placeholder, sizeof(key) - 1);
-    key[sizeof(key) - 1] = '\0';
+    snprintf(key, sizeof(key), "%s", placeholder);
   }
 
   if (strncmp(format, "value", 6) == 0) {
@@ -91,7 +93,14 @@ static char *resolve_placeholder(const char *placeholder,
     format_color(&palette->colors[PALETTE_MAX_SIZE - 1], format, result, MAX_RESULT_SIZE,
                  palette->alpha);
   } else if (strncmp(key, "wallpaper", 10) == 0 && palette->wallpaper) {
-    snprintf(result, MAX_RESULT_SIZE, "%s", palette->wallpaper);
+    size_t needed = strlen(palette->wallpaper) + 1;
+    char *expanded = realloc(result, needed);
+    if (!expanded) {
+      free(result);
+      return NULL;
+    }
+    result = expanded;
+    snprintf(result, needed, "%s", palette->wallpaper);
   } else {
     snprintf(result, MAX_RESULT_SIZE, "{%s}", placeholder);
   }
@@ -99,58 +108,101 @@ static char *resolve_placeholder(const char *placeholder,
   return result;
 }
 
+static int append_text(char **buffer, size_t *capacity, size_t *length,
+                       const char *text, size_t text_length) {
+  if (*length + text_length + 1 > *capacity) {
+    size_t new_capacity = *capacity ? *capacity : 256;
+    while (new_capacity < *length + text_length + 1) {
+      new_capacity *= 2;
+    }
+    char *resized = realloc(*buffer, new_capacity);
+    if (!resized) {
+      return -1;
+    }
+    *buffer = resized;
+    *capacity = new_capacity;
+  }
+
+  memcpy(*buffer + *length, text, text_length);
+  *length += text_length;
+  (*buffer)[*length] = '\0';
+  return 0;
+}
+
 static void replacement(FILE *in, FILE *out, const Palette *palette) {
-  fseek(in, 0, SEEK_END);
+  if (fseek(in, 0, SEEK_END) != 0) {
+    return;
+  }
   long size = ftell(in);
-  fseek(in, 0, SEEK_SET);
-  char *buffer = malloc(size + 1);
+  if (size < 0 || fseek(in, 0, SEEK_SET) != 0) {
+    return;
+  }
+
+  char *buffer = malloc((size_t)size + 1);
   if (!buffer)
     return;
-  fread(buffer, 1, size, in);
-  buffer[size] = '\0';
 
-  size_t result_cap = size * 2;
+  size_t bytes_read = fread(buffer, 1, (size_t)size, in);
+  buffer[bytes_read] = '\0';
+
+  size_t result_cap = bytes_read + 256;
+  size_t result_len = 0;
   char *result = malloc(result_cap);
   if (!result) {
     free(buffer);
     return;
   }
   result[0] = '\0';
-  size_t result_len = 0;
 
   char *cursor = buffer;
   while (*cursor) {
     char *start = strchr(cursor, '{');
     if (!start) {
-      size_t remaining = result_cap - strlen(result);
-      snprintf(result + strlen(result), remaining, "%s", cursor);
+      if (append_text(&result, &result_cap, &result_len, cursor,
+                      strlen(cursor)) != 0) {
+        free(buffer);
+        free(result);
+        return;
+      }
       break;
     }
 
-    strncat(result, cursor, start - cursor);
-    result_len += (start - cursor);
+    if (append_text(&result, &result_cap, &result_len, cursor,
+                    (size_t)(start - cursor)) != 0) {
+      free(buffer);
+      free(result);
+      return;
+    }
 
     char *end = strchr(start + 1, '}');
     if (!end) {
-      size_t remaining = result_cap - strlen(result);
-      snprintf(result + strlen(result), remaining, "%s", start);
+      if (append_text(&result, &result_cap, &result_len, start,
+                      strlen(start)) != 0) {
+        free(buffer);
+        free(result);
+        return;
+      }
       break;
     }
 
-    size_t p_len = end - (start + 1);
+    size_t p_len = (size_t)(end - (start + 1));
     char p_name[128];
     if (p_len >= sizeof(p_name)) {
-      strncat(result, start, 1);
-      result_len++;
+      if (append_text(&result, &result_cap, &result_len, start, 1) != 0) {
+        free(buffer);
+        free(result);
+        return;
+      }
       cursor = start + 1;
       continue;
     }
-    strncpy(p_name, start + 1, p_len);
+    memcpy(p_name, start + 1, p_len);
     p_name[p_len] = '\0';
 
     int is_valid = 1;
     for (size_t i = 0; i < p_len; i++) {
-      if (!isalnum(p_name[i]) && p_name[i] != '.' && p_name[i] != '_') {
+      if (!isalnum((unsigned char)p_name[i]) && p_name[i] != '.' &&
+          p_name[i] != '_') {
         is_valid = 0;
         break;
       }
@@ -159,20 +211,22 @@ static void replacement(FILE *in, FILE *out, const Palette *palette) {
     if (is_valid) {
       char *resolved = resolve_placeholder(p_name, palette);
       if (resolved) {
-        size_t resolved_len = strlen(resolved);
-        if (result_len + resolved_len >= result_cap) {
-          result_cap = (result_len + resolved_len) * 2;
-          result = realloc(result, result_cap);
+        if (append_text(&result, &result_cap, &result_len, resolved,
+                        strlen(resolved)) != 0) {
+          free(resolved);
+          free(buffer);
+          free(result);
+          return;
         }
-        size_t remaining = result_cap - result_len;
-        snprintf(result + result_len, remaining, "%s", resolved);
-        result_len += resolved_len;
         free(resolved);
       }
       cursor = end + 1;
     } else {
-      strncat(result, start, 1);
-      result_len++;
+      if (append_text(&result, &result_cap, &result_len, start, 1) != 0) {
+        free(buffer);
+        free(result);
+        return;
+      }
       cursor = start + 1;
     }
   }

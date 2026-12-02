@@ -24,9 +24,6 @@ int main(int argv, char **argc) {
     return 1;
   }
 
-  // Initialize backends
-  init_backends();
-
   // Parse command-line arguments
   CliArgs args;
   if (parse_cli_args(argv, argc, app_config, &args) != 0) {
@@ -35,13 +32,6 @@ int main(int argv, char **argc) {
   }
 
   set_quiet_mode(args.quiet);
-
-  if (args.list_backends) {
-    list_all_backends();
-    free_config(app_config);
-    free_cli_args(&args);
-    return 0;
-  }
 
   if (args.list_themes) {
     list_themes();
@@ -53,6 +43,16 @@ int main(int argv, char **argc) {
   if (args.preview) {
     logging(INFO, "Current colorscheme:\n");
     preview_palette();
+    free_config(app_config);
+    free_cli_args(&args);
+    return 0;
+  }
+
+  // Backends are only needed for actual palette generation or listing.
+  init_backends();
+
+  if (args.list_backends) {
+    list_all_backends();
     free_config(app_config);
     free_cli_args(&args);
     return 0;
@@ -73,6 +73,16 @@ int main(int argv, char **argc) {
       return -1;
     }
     palette.cols16_mode = NONE;
+
+    if (args.image_path) {
+      palette.wallpaper = strdup(args.image_path);
+      if (!palette.wallpaper) {
+        logging(ERROR, "Failed to allocate wallpaper path.");
+        free_config(app_config);
+        free_cli_args(&args);
+        return -1;
+      }
+    }
   } else if (args.theme) {
     if (load_theme(&palette, args.theme) != 0) {
       free_config(app_config);
@@ -80,16 +90,17 @@ int main(int argv, char **argc) {
       return -1;
     }
 
-    char *image_to_process_path = strdup(args.image_path);
-    const char *path = image_to_process_path;
-    if (!path) {
-      logging(ERROR, "Could not resolve path for %s", image_to_process_path);
-      free(image_to_process_path);
-      free_config(app_config);
-      free_cli_args(&args);
-      return -1;
+    // Providing an image with a theme is optional; it is only used as the
+    // wallpaper placeholder in generated templates.
+    if (args.image_path) {
+      palette.wallpaper = strdup(args.image_path);
+      if (!palette.wallpaper) {
+        logging(ERROR, "Failed to allocate wallpaper path.");
+        free_config(app_config);
+        free_cli_args(&args);
+        return -1;
+      }
     }
-    palette.wallpaper = strdup(path);
   } else {
     char *image_to_process_path = NULL;
     if (args.random_dir) {
@@ -125,11 +136,20 @@ int main(int argv, char **argc) {
 
     // Apply settings from CLI
     palette.wallpaper = strdup(path);
+    if (!palette.wallpaper) {
+      logging(ERROR, "Failed to allocate wallpaper path.");
+      free(image_to_process_path);
+      free_config(app_config);
+      free_cli_args(&args);
+      return -1;
+    }
+
     // Loads colors from cache
     if (load_palette_from_cache(&palette, args.out_dir, args.backend) != 0) {
       // Use unified backend processing with fallback mechanism
       if (process_with_fallback(backend, path, &palette) != 0) {
         logging(ERROR, "All backends failed to process the image!");
+        free((char *)palette.wallpaper);
         free_config(app_config);
         free_cli_args(&args);
         return -1;
@@ -137,6 +157,7 @@ int main(int argv, char **argc) {
       process_colors(&palette, args.saturation, args.contrast);
       save_palette_to_cache(&palette, args.out_dir, args.backend);
     }
+    free(image_to_process_path);
   }
 
   // Generates template files
@@ -163,6 +184,8 @@ int main(int argv, char **argc) {
   app_config->out_dir = strdup(args.out_dir);
   app_config->mode = palette.mode;
   app_config->cols16_mode = palette.cols16_mode;
+  app_config->saturation = palette.saturation;
+  app_config->contrast = palette.contrast;
   app_config->alpha = palette.alpha;
   free(app_config->backend);
   app_config->backend = strdup(args.backend);

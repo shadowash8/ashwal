@@ -8,6 +8,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
+
+static int is_theme_file(const char *filename) {
+  size_t length = strlen(filename);
+  return length > 7 && strcmp(filename + length - 7, ".ashwal") == 0;
+}
 
 static char **get_theme_dirs() {
   char *user_config_themes = expand_home("~/.config/ashwal/themes");
@@ -29,11 +35,19 @@ static char **get_theme_dirs() {
 }
 
 int load_theme(Palette *palette, const char *theme_name) {
+  if (!theme_name || strchr(theme_name, '/') || strstr(theme_name, "..")) {
+    logging(ERROR, "Invalid theme name: %s", theme_name ? theme_name : "(null)");
+    return -1;
+  }
+
   char **theme_dirs = get_theme_dirs();
   char theme_path[PATH_MAX];
   FILE *file = NULL;
 
-  for (int i = 0; theme_dirs[i] != NULL; i++) {
+  const char *preferred = palette->mode == LIGHT ? "light" : "dark";
+  const char *fallback = palette->mode == LIGHT ? "dark" : "light";
+
+  for (int i = 0; theme_dirs[i] != NULL && !file; i++) {
     if (!theme_dirs[i])
       continue;
 
@@ -42,23 +56,15 @@ int load_theme(Palette *palette, const char *theme_name) {
       continue;
     }
 
-    char *dark_path = build_path(theme_dirs[i], "dark");
-    char *full_path = build_path(dark_path, theme_name);
-    snprintf(theme_path, sizeof(theme_path), "%s.ashwal", full_path);
-    file = fopen(theme_path, "r");
-    free(dark_path);
-    free(full_path);
-    if (file)
-      break;
-
-    char *light_path = build_path(theme_dirs[i], "light");
-    full_path = build_path(light_path, theme_name);
-    snprintf(theme_path, sizeof(theme_path), "%s.ashwal", full_path);
-    file = fopen(theme_path, "r");
-    free(light_path);
-    free(full_path);
-    if (file)
-      break;
+    const char *subdirs[] = {preferred, fallback};
+    for (int j = 0; j < 2 && !file; j++) {
+      char *subdir_path = build_path(theme_dirs[i], subdirs[j]);
+      char *full_path = build_path(subdir_path, theme_name);
+      snprintf(theme_path, sizeof(theme_path), "%s.ashwal", full_path);
+      file = fopen(theme_path, "r");
+      free(subdir_path);
+      free(full_path);
+    }
   }
 
   for (int i = 0; theme_dirs[i] != NULL; i++) {
@@ -122,9 +128,17 @@ int load_random_theme(Palette *palette, RandomMode mode) {
       if (d) {
         struct dirent *dir;
         while ((dir = readdir(d)) != NULL) {
-          if (dir->d_type == DT_REG) {
-            themes = realloc(themes, sizeof(char *) * (count + 1));
-            themes[count++] = strdup(dir->d_name);
+          if (dir->d_type == DT_REG && is_theme_file(dir->d_name)) {
+            char **resized =
+                realloc(themes, sizeof(char *) * (size_t)(count + 1));
+            if (!resized) {
+              continue;
+            }
+            themes = resized;
+            char *name = strdup(dir->d_name);
+            if (name) {
+              themes[count++] = name;
+            }
           }
         }
         closedir(d);
@@ -138,9 +152,17 @@ int load_random_theme(Palette *palette, RandomMode mode) {
       if (d) {
         struct dirent *dir;
         while ((dir = readdir(d)) != NULL) {
-          if (dir->d_type == DT_REG) {
-            themes = realloc(themes, sizeof(char *) * (count + 1));
-            themes[count++] = strdup(dir->d_name);
+          if (dir->d_type == DT_REG && is_theme_file(dir->d_name)) {
+            char **resized =
+                realloc(themes, sizeof(char *) * (size_t)(count + 1));
+            if (!resized) {
+              continue;
+            }
+            themes = resized;
+            char *name = strdup(dir->d_name);
+            if (name) {
+              themes[count++] = name;
+            }
           }
         }
         closedir(d);
@@ -159,7 +181,8 @@ int load_random_theme(Palette *palette, RandomMode mode) {
     return -1;
   }
 
-  unsigned int seed = time(NULL);
+  unsigned int seed =
+      (unsigned int)time(NULL) ^ (unsigned int)getpid();
   int random_index = rand_r(&seed) % count;
   char *theme_name = themes[random_index];
 
@@ -197,7 +220,7 @@ void list_themes() {
       printf("  Dark themes:\n");
       struct dirent *dir;
       while ((dir = readdir(d_dark)) != NULL) {
-        if (dir->d_type == DT_REG) {
+        if (dir->d_type == DT_REG && is_theme_file(dir->d_name)) {
           printf("    %s\n", dir->d_name);
         }
       }
@@ -211,7 +234,7 @@ void list_themes() {
       printf("  Light themes:\n");
       struct dirent *dir;
       while ((dir = readdir(d_light)) != NULL) {
-        if (dir->d_type == DT_REG) {
+        if (dir->d_type == DT_REG && is_theme_file(dir->d_name)) {
           printf("    %s\n", dir->d_name);
         }
       }

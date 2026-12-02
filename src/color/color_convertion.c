@@ -32,7 +32,7 @@ HSL rgb_to_hsl(Color clr) {
       h += 1.0f;
   }
 
-  HSL hls = {h, l, s};
+  HSL hls = {h, l, s, 1.0f};
   return hls;
 }
 
@@ -106,7 +106,7 @@ HSV rgb_to_hsv(Color c) {
       h += 360.0f;
   }
 
-  HSV hsv = {h, s, v};
+  HSV hsv = {h, s, v, 1.0f};
   return hsv;
 }
 
@@ -117,6 +117,9 @@ Color hsv_to_rgb(HSV hsv) {
   if (s == 0.0f) {
     r = g = b = v;
   } else {
+    h = fmodf(h, 360.0f);
+    if (h < 0.0f)
+      h += 360.0f;
     h /= 60.0f;
     int i = (int)h;
     float f = h - i;
@@ -154,6 +157,11 @@ Color hsv_to_rgb(HSV hsv) {
       r = v;
       g = p;
       b = q;
+      break;
+    default:
+      r = v;
+      g = v;
+      b = v;
       break;
     }
   }

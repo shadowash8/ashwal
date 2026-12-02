@@ -12,8 +12,8 @@ void print_usage(const char *prog_name) {
   fprintf(stderr, "Options:\n");
   fprintf(stderr,
           "  --mode <dark|light>    Set theme mode (overrides config)\n");
-  fprintf(stderr, "  --cols16-mode <darken|lighten> Set 16-color generation "
-                  "mode (overrides config)\n");
+  fprintf(stderr, "  --cols16-mode <darken|lighten|none> Set 16-color "
+                  "generation mode (overrides config)\n");
   fprintf(
       stderr,
       "  --saturation <float>   Set overall saturation (overrides config)\n");
@@ -44,14 +44,15 @@ void print_usage(const char *prog_name) {
 
 int parse_cli_args(int argc, char **argv, Config *config, CliArgs *args) {
   args->image_path = NULL;        // Will be set by --img
-  args->mode = DARK;              // Default to DARK mode
-  args->cols16_mode = DARKEN;     // Default to DARKEN for 16-color generation
-  args->saturation = 0.0f;        // Default saturation
-  args->contrast = 1.0f;          // Default contrast
-  args->alpha = 1.0f;             // Default alpha
-  args->backend = strdup("ashwal"); // Default backend
+  args->mode = config->mode;
+  args->cols16_mode = config->cols16_mode;
+  args->saturation = config->saturation;
+  args->contrast = config->contrast;
+  args->alpha = config->alpha;
+  args->backend = strdup(config->backend ? config->backend : "ashwal");
   args->script_path = NULL;       // Will be set by --script
-  args->out_dir = strdup(config->out_dir); // Only out_dir is loaded from config
+  args->out_dir = strdup(config->out_dir ? config->out_dir
+                                         : "~/.cache/ashwal/");
   args->no_reload = false;
   args->list_backends = false;
   args->list_themes = false;
@@ -60,6 +61,13 @@ int parse_cli_args(int argc, char **argv, Config *config, CliArgs *args) {
   args->random_mode = RANDOM_NONE;
   args->theme = NULL;
   args->preview = false;
+
+  if (!args->backend || !args->out_dir) {
+    logging(ERROR, "Failed to allocate command-line arguments.");
+    free(args->backend);
+    free(args->out_dir);
+    return 1;
+  }
 
   static struct option long_options[] = {
       {"mode", required_argument, 0, 'm'},
@@ -89,9 +97,9 @@ int parse_cli_args(int argc, char **argv, Config *config, CliArgs *args) {
   while ((opt = getopt_long(argc, argv, "", long_options, &long_index)) != -1) {
     switch (opt) {
      case 'm':
-       if (strncmp(optarg, "dark", 5) == 0) {
+       if (strcmp(optarg, "dark") == 0) {
          args->mode = DARK;
-       } else if (strncmp(optarg, "light", 6) == 0) {
+       } else if (strcmp(optarg, "light") == 0) {
          args->mode = LIGHT;
        } else {
          logging(ERROR, "Invalid mode: %s. Use 'dark' or 'light'.", optarg);
@@ -99,12 +107,16 @@ int parse_cli_args(int argc, char **argv, Config *config, CliArgs *args) {
        }
        break;
      case 'c':
-       if (strncmp(optarg, "darken", 7) == 0) {
+       if (strcmp(optarg, "darken") == 0) {
          args->cols16_mode = DARKEN;
-       } else if (strncmp(optarg, "lighten", 8) == 0) {
+       } else if (strcmp(optarg, "lighten") == 0) {
          args->cols16_mode = LIGHTEN;
+       } else if (strcmp(optarg, "none") == 0) {
+         args->cols16_mode = NONE;
        } else {
-         logging(ERROR, "Invalid cols16-mode: %s. Use 'darken' or 'lighten'.",
+         logging(ERROR,
+                 "Invalid cols16-mode: %s. Use 'darken', 'lighten' or "
+                 "'none'.",
                  optarg);
         return 1;
       }
@@ -156,11 +168,11 @@ int parse_cli_args(int argc, char **argv, Config *config, CliArgs *args) {
       args->random_dir = normalize_cli_path(optarg);
       break;
      case 'e':
-       if (strncmp(optarg, "random_dark", 12) == 0) {
+       if (strcmp(optarg, "random_dark") == 0) {
          args->random_mode = RANDOM_DARK;
-       } else if (strncmp(optarg, "random_light", 13) == 0) {
+       } else if (strcmp(optarg, "random_light") == 0) {
          args->random_mode = RANDOM_LIGHT;
-       } else if (strncmp(optarg, "random_all", 11) == 0) {
+       } else if (strcmp(optarg, "random_all") == 0) {
          args->random_mode = RANDOM_ALL;
        } else {
         free(args->theme);
@@ -175,7 +187,7 @@ int parse_cli_args(int argc, char **argv, Config *config, CliArgs *args) {
         exit(0);
     case 'h':
       print_usage(argv[0]);
-      return 1;
+      exit(0);
     case '?':
       print_usage(argv[0]);
       return 1;
@@ -207,5 +219,6 @@ void free_cli_args(CliArgs *args) {
     free(args->script_path);
     free(args->out_dir);
     free(args->theme);
+    free(args->random_dir);
   }
 }

@@ -5,59 +5,68 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void parse_key_value(Config *config, const char *key,
-                            const char *value) {
-  if (strncmp(key, "out_dir", 8) == 0) {
-    // If value is empty, do not update, keep default
+static void parse_config_value(Config *config, const char *key,
+                               const char *value) {
+  if (strcmp(key, "out_dir") == 0) {
     if (strlen(value) > 0) {
-      free(config->out_dir);
-      config->out_dir = expand_home(value);
-      if (!config->out_dir) {
+      char *expanded = expand_home(value);
+      if (!expanded) {
         logging(ERROR, "Failed to allocate out_dir");
         return;
       }
+      free(config->out_dir);
+      config->out_dir = expanded;
     }
-  } else if (strncmp(key, "current_wallpaper", 18) == 0) {
-    free(config->current_wallpaper);
-    config->current_wallpaper = expand_home(value);
-    if (!config->current_wallpaper) {
+  } else if (strcmp(key, "current_wallpaper") == 0) {
+    char *expanded = expand_home(value);
+    if (!expanded) {
       logging(ERROR, "Failed to allocate current_wallpaper");
       return;
     }
-  } else if (strncmp(key, "backend", 8) == 0) {
-    free(config->backend);
-    config->backend = strdup(value);
-    if (!config->backend) {
+    free(config->current_wallpaper);
+    config->current_wallpaper = expanded;
+  } else if (strcmp(key, "backend") == 0) {
+    char *copy = strdup(value);
+    if (!copy) {
       logging(ERROR, "Failed to allocate backend");
       return;
     }
-  } else if (strncmp(key, "alpha", 6) == 0) {
+    free(config->backend);
+    config->backend = copy;
+  } else if (strcmp(key, "alpha") == 0) {
     if (strlen(value) > 0) {
-      config->alpha = atof(value);
+      config->alpha = strtof(value, NULL);
+      if (config->alpha < 0.0f)
+        config->alpha = 0.0f;
+      if (config->alpha > 1.0f)
+        config->alpha = 1.0f;
     }
-  } else if (strncmp(key, "mode", 5) == 0) {
+  } else if (strcmp(key, "saturation") == 0) {
     if (strlen(value) > 0) {
-      if (strncmp(value, "dark", 5) == 0) {
-        config->mode = DARK;
-      } else if (strncmp(value, "light", 6) == 0) {
-        config->mode = LIGHT;
-      } else {
-        logging(WARN, "Invalid mode value in config: %s. Using default.",
-                value);
-      }
+      config->saturation = strtof(value, NULL);
     }
-  } else if (strncmp(key, "cols16_mode", 12) == 0) {
+  } else if (strcmp(key, "contrast") == 0) {
     if (strlen(value) > 0) {
-      if (strncmp(value, "darken", 7) == 0) {
-        config->cols16_mode = DARKEN;
-      } else if (strncmp(value, "lighten", 8) == 0) {
-        config->cols16_mode = LIGHTEN;
-      } else if (strncmp(value, "none", 5) == 0) {
-        config->cols16_mode = NONE;
-      } else {
-        logging(WARN, "Invalid cols16_mode value in config: %s. Using default.",
-                value);
-      }
+      config->contrast = strtof(value, NULL);
+    }
+  } else if (strcmp(key, "mode") == 0) {
+    if (strcmp(value, "dark") == 0) {
+      config->mode = DARK;
+    } else if (strcmp(value, "light") == 0) {
+      config->mode = LIGHT;
+    } else if (strlen(value) > 0) {
+      logging(WARN, "Invalid mode value in config: %s. Using default.", value);
+    }
+  } else if (strcmp(key, "cols16_mode") == 0) {
+    if (strcmp(value, "darken") == 0) {
+      config->cols16_mode = DARKEN;
+    } else if (strcmp(value, "lighten") == 0) {
+      config->cols16_mode = LIGHTEN;
+    } else if (strcmp(value, "none") == 0) {
+      config->cols16_mode = NONE;
+    } else if (strlen(value) > 0) {
+      logging(WARN, "Invalid cols16_mode value in config: %s. Using default.",
+              value);
     }
   }
 }
@@ -115,10 +124,12 @@ Config *load_config(void) {
 
   // Set default values (these can be overridden by CLI arguments)
   config->out_dir = expand_home("~/.cache/ashwal/"); // Default out_dir
-  config->current_wallpaper = NULL; // Not loaded from config, set by CLI
-  config->backend = NULL;           // Not loaded from config, set by CLI
+  config->current_wallpaper = NULL; // Loaded from config, overridden by CLI
+  config->backend = NULL;           // Loaded from config, overridden by CLI
   config->mode = DARK;              // Default mode
   config->cols16_mode = DARKEN;     // Default 16-color generation mode
+  config->saturation = 0.0f;        // Default saturation
+  config->contrast = 1.0f;          // Enforce the minimum contrast ratio
   config->alpha = 1.0;              // Default alpha
 
   char *expanded_path = expand_home(CONFIG_PATH);
@@ -130,7 +141,6 @@ Config *load_config(void) {
   }
 
   char line[MAX_LINE_LENGTH];
-  char section[64] = "";
 
   while (fgets(line, sizeof(line), file)) {
     char *trimmed_line = line;
@@ -143,39 +153,28 @@ Config *load_config(void) {
       trimmed_line[--len] = '\0';
     }
 
-    if (len == 0 || trimmed_line[0] == '#' || trimmed_line[0] == ';') {
+    if (len == 0 || trimmed_line[0] == '#' || trimmed_line[0] == ';' ||
+        (trimmed_line[0] == '[' && trimmed_line[len - 1] == ']')) {
       continue;
     }
 
-    if (trimmed_line[0] == '[' && trimmed_line[len - 1] == ']') {
-      strncpy(section, trimmed_line + 1, len - 2);
-      section[len - 2] = '\0';
-    } else if (strlen(section) > 0) {
-      char *equals = strchr(trimmed_line, '=');
-      if (equals) {
-        *equals = '\0';
-        char *key = trimmed_line;
-        char *value = equals + 1;
-        while (*key == ' ' || *key == '\t')
-          key++;
-        len = strlen(key);
-        while (len > 0 && (key[len - 1] == ' ' || key[len - 1] == '\t'))
-          key[--len] = '\0';
-        while (*value == ' ' || *value == '\t')
-          value++;
-
-        if (strncmp(key, "out_dir", 8) == 0) {
-          if (strlen(value) > 0) {
-            free(config->out_dir);
-            config->out_dir = expand_home(value);
-            if (!config->out_dir) {
-              logging(ERROR, "Failed to allocate out_dir");
-              return NULL;
-            }
-          }
-        }
-      }
+    char *equals = strchr(trimmed_line, '=');
+    if (!equals) {
+      continue;
     }
+
+    *equals = '\0';
+    char *key = trimmed_line;
+    char *value = equals + 1;
+    while (*key == ' ' || *key == '\t')
+      key++;
+    len = strlen(key);
+    while (len > 0 && (key[len - 1] == ' ' || key[len - 1] == '\t'))
+      key[--len] = '\0';
+    while (*value == ' ' || *value == '\t')
+      value++;
+
+    parse_config_value(config, key, value);
   }
 
   fclose(file);
@@ -203,11 +202,14 @@ void save_config(const Config *config) {
   }
 
   fprintf(file, "[general]\n");
-  fprintf(file, "out_dir = %s\n", config->out_dir);
-  fprintf(file, "current_wallpaper = %s\n", config->current_wallpaper);
-  fprintf(file, "backend = %s\n", config->backend);
+  fprintf(file, "out_dir = %s\n", config->out_dir ? config->out_dir : "");
+  fprintf(file, "current_wallpaper = %s\n",
+          config->current_wallpaper ? config->current_wallpaper : "");
+  fprintf(file, "backend = %s\n", config->backend ? config->backend : "ashwal");
   fprintf(file, "\n[theme]\n");
   fprintf(file, "alpha = %.2f\n", config->alpha);
+  fprintf(file, "saturation = %.2f\n", config->saturation);
+  fprintf(file, "contrast = %.2f\n", config->contrast);
   fprintf(file, "mode = %s\n", config->mode == DARK ? "dark" : "light");
   fprintf(file, "cols16_mode = %s\n",
           config->cols16_mode == DARKEN

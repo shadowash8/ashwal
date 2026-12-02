@@ -3,18 +3,16 @@
 #include "color_operation.h"
 #include <math.h>
 
-#define MIN_BRIGHTNESS_THRESHOLD 0.85f
-#define TARGET_LIGHTEN_AMOUNT 0.95f
-#define DARKEN_AMOUNT 0.70f
-#define LIGHTEN_AMOUNT 0.03f
-#define SATURATE_AMOUNT 0.40f
-#define COLOR_THRESHOLD 16
+#define TARGET_DARK_BG_LUMINANCE 0.006f
+#define TARGET_LIGHT_BG_LUMINANCE 0.85f
 #define MIN_VALUE 0.25f
 #define MIN_SATURATION 0.20f
 #define MIN_CONTRAST_RATIO_LIGHT 4.5f
-#define MIN_CONTRAST_RATIO_DARK 5.5f
+#define MIN_CONTRAST_RATIO_DARK 4.5f
+#define FOREGROUND_CONTRAST_RATIO 7.0f
 #define VALUE_BOOST 0.3f
 #define SATURATION_BOOST 0.4f
+#define MAX_FOREGROUND_SATURATION 0.12f
 
 // Pre-processes the palette to boost colors from dark images
 static void boost_dark_colors(Palette *palette) {
@@ -30,8 +28,10 @@ static void boost_dark_colors(Palette *palette) {
       needs_boost = true;
     }
 
-    // If the color is too desaturated (grayish), boost its saturation
-    if (hsv.s < MIN_SATURATION) {
+    // If the color is too desaturated (grayish), boost its saturation. Do not
+    // do this for pure grays: their hue is undefined and boosting would turn
+    // them into arbitrary red/tinted colors.
+    if (hsv.s > 0.01f && hsv.s < MIN_SATURATION) {
       hsv.s += SATURATION_BOOST * (1.0f - hsv.s);
       needs_boost = true;
     }
@@ -53,48 +53,61 @@ static void saturate_all_colors(Palette *palette, float amount) {
   }
 }
 
+static Color darken_to_luminance(Color color, float target) {
+  if (w3_luminance(color) <= target) {
+    return color;
+  }
+
+  float low = 0.0f;
+  float high = 1.0f;
+  for (int i = 0; i < 16; i++) {
+    float amount = (low + high) / 2.0f;
+    if (w3_luminance(darken_color(color, amount)) > target) {
+      low = amount;
+    } else {
+      high = amount;
+    }
+  }
+  return darken_color(color, high);
+}
+
+static Color lighten_to_luminance(Color color, float target) {
+  if (w3_luminance(color) >= target) {
+    return color;
+  }
+
+  float low = 0.0f;
+  float high = 1.0f;
+  for (int i = 0; i < 16; i++) {
+    float amount = (low + high) / 2.0f;
+    if (w3_luminance(lighten_color(color, amount)) < target) {
+      low = amount;
+    } else {
+      high = amount;
+    }
+  }
+  return lighten_color(color, high);
+}
+
 static void ensure_contrast(Palette *palette, float contrast, bool light,
                             Color background_color) {
-  if (contrast == 1.0f) {
+  // A value of 0 disables the pass entirely. Any other value is treated as a
+  // request for at least the WCAG minimum for the current mode.
+  if (contrast <= 0.0f) {
     return;
   }
 
-  if (contrast == 0.0f) {
-    return;
-  }
-
-  float background_luminance = w3_luminance(background_color);
-  // Define a minimum acceptable contrast ratio (e.g., WCAG AA for normal text)
-  float MIN_CONTRAST_RATIO =
+  float minimum_ratio =
       light ? MIN_CONTRAST_RATIO_LIGHT : MIN_CONTRAST_RATIO_DARK;
+  float ratio = fmaxf(contrast, minimum_ratio);
 
-  for (int i = 1; i < 15; i++) {
-    Color current_color = palette->colors[i];
-    float current_lum = w3_luminance(current_color);
-
-    float actual_contrast = (fmaxf(current_lum, background_luminance) + 0.05f) /
-                            (fminf(current_lum, background_luminance) + 0.05f);
-
-    if (actual_contrast >= fmaxf(contrast, MIN_CONTRAST_RATIO)) {
-      continue;
-    }
-
-    float target_luminance;
-
-    if (background_luminance > 0.5f) {
-      target_luminance =
-          (background_luminance + 0.05f) / MIN_CONTRAST_RATIO - 0.05f;
-      target_luminance = fmaxf(0.0f, target_luminance);
-    } else {
-      target_luminance =
-          (background_luminance + 0.05f) * MIN_CONTRAST_RATIO - 0.05f;
-      target_luminance = fminf(1.0f, target_luminance);
-    }
-
-    HSV hsv = rgb_to_hsv(current_color);
-
-    palette->colors[i] = binary_luminance_adjust(target_luminance, hsv.h, hsv.s,
-                                                 hsv.s, 0.0f, 1.0f, 10);
+  // Contrast is enforced for every foreground and accent color. The primary
+  // foreground (color15) gets a stricter target because it is used for text.
+  for (int i = 1; i < PALETTE_MAX_SIZE; i++) {
+    float target_ratio =
+        i == 15 ? fmaxf(ratio, FOREGROUND_CONTRAST_RATIO) : ratio;
+    palette->colors[i] = ensure_contrast_color(
+        palette->colors[i], background_color, target_ratio);
   }
 }
 
@@ -102,14 +115,21 @@ static void generate_16_colors(Palette *palette) {
   if (palette->mode == LIGHT) {
     palette->colors[7] = darken_color(palette->colors[0], 0.60);
     palette->colors[8] = darken_color(palette->colors[0], 0.30);
-    palette->colors[15] = darken_color(palette->colors[0], 0.90);
   } else {
     palette->colors[7] = lighten_color(palette->colors[0], 0.60);
     palette->colors[7] = saturate_color(palette->colors[7], 0.05);
     palette->colors[8] = lighten_color(palette->colors[0], 0.40);
     palette->colors[8] = saturate_color(palette->colors[8], 0.10);
-    palette->colors[15] = lighten_color(palette->colors[0], 0.80);
   }
+
+  // Derive the foreground from the dominant accent hue. Keep it nearly
+  // neutral, then let ensure_contrast() guarantee readability. A neutral
+  // near-white/near-black is still used as the fallback if the accent hue is
+  // unavailable.
+  HSV fg = rgb_to_hsv(palette->colors[6]);
+  fg.s = fminf(fg.s, MAX_FOREGROUND_SATURATION);
+  fg.v = palette->mode == LIGHT ? 0.12f : 0.88f;
+  palette->colors[15] = hsv_to_rgb(fg);
 
   // Generate bright accent colors (9-14) from base accent colors (1-6)
   if (palette->mode == DARK) {
@@ -138,28 +158,15 @@ void process_colors(Palette *palette, float saturation_amount,
     boost_dark_colors(palette);
   }
 
-  // Initial background adjustment based on light/dark mode
+  // Make sure the background really is dark or light enough for the chosen
+  // mode. This is based on perceived luminance instead of individual channel
+  // thresholds so saturated colors (pure blue, green, cyan, ...) work too.
   if (palette->mode == LIGHT) {
-    float current_lum = w3_luminance(palette->colors[0]);
-    if (current_lum <
-        MIN_BRIGHTNESS_THRESHOLD) { // If background is not bright enough
-      palette->colors[0] = lighten_color(
-          palette->colors[0],
-          TARGET_LIGHTEN_AMOUNT - current_lum); // Lighten to target luminance
-    }
+    palette->colors[0] = lighten_to_luminance(
+        palette->colors[0], TARGET_LIGHT_BG_LUMINANCE);
   } else {
-    bool saturate_more = (palette->colors[0].red < COLOR_THRESHOLD ||
-                          palette->colors[0].green < COLOR_THRESHOLD ||
-                          palette->colors[0].blue < COLOR_THRESHOLD);
-
-    if (palette->colors[0].red >= COLOR_THRESHOLD) {
-      palette->colors[0] = darken_color(palette->colors[0], DARKEN_AMOUNT);
-    }
-
-    if (saturate_more) {
-      palette->colors[0] = lighten_color(palette->colors[0], LIGHTEN_AMOUNT);
-      palette->colors[0] = saturate_color(palette->colors[0], SATURATE_AMOUNT);
-    }
+    palette->colors[0] = darken_to_luminance(
+        palette->colors[0], TARGET_DARK_BG_LUMINANCE);
   }
 
   // Generate the 16 colors

@@ -49,10 +49,6 @@ static void scan_lua_backends(void) {
   char *backends_dir = expand_home(CUSTOM_BACKEND_DIR);
   if (!backends_dir)
     return;
-  if (validate_or_create_dir(CUSTOM_BACKEND_DIR) != 0) {
-    free(backends_dir);
-    return;
-  }
   DIR *dir = opendir(backends_dir);
   if (!dir) {
     free(backends_dir);
@@ -215,35 +211,4 @@ void list_all_backends() {
   for (ImageBackend **backend = available_backends; *backend; backend++) {
     printf("\t-> %s\n", (*backend)->name);
   }
-}
-
-int process_backend(ImageBackend *initial_backend, RawImage *img,
-                    Palette *palette) {
-  if (!initial_backend || !img || !palette)
-    return -1;
-  if (initial_backend->init_backend)
-    initial_backend->init_backend();
-  if (initial_backend->generate_palette(img, palette) == 0) {
-    if (initial_backend->terminate_backend)
-      initial_backend->terminate_backend();
-    return 0;
-  }
-  if (initial_backend->terminate_backend)
-    initial_backend->terminate_backend();
-  for (ImageBackend **backend_ptr = available_backends; *backend_ptr;
-       backend_ptr++) {
-    ImageBackend *backend = *backend_ptr;
-    if (backend == initial_backend)
-      continue;
-    if (backend->init_backend)
-      backend->init_backend();
-    if (backend->generate_palette(img, palette) == 0) {
-      if (backend->terminate_backend)
-        backend->terminate_backend();
-      return 0;
-    }
-    if (backend->terminate_backend)
-      backend->terminate_backend();
-  }
-  return -1;
 }

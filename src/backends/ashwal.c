@@ -16,19 +16,6 @@ void terminate_magickwand() {
   }
 }
 
-static inline int resize_image(MagickWand *wand, float amount) {
-  size_t height = MagickGetImageHeight(wand);
-  size_t width = MagickGetImageWidth(wand);
-
-  size_t new_height = (size_t)(height * amount);
-  size_t new_width = (size_t)(width * amount);
-
-  if (MagickAdaptiveResizeImage(wand, new_width, new_height) == MagickFalse) {
-    return -1;
-  }
-  return 0;
-}
-
 int generate_palette_ashwal(RawImage *image, Palette *palette) {
   if (!image || !palette || !image->pixels) {
     return -1;
@@ -46,29 +33,18 @@ int generate_palette_ashwal(RawImage *image, Palette *palette) {
     return -1;
   }
 
-  if (resize_image(wand, 0.20) != 0) {
-    DestroyMagickWand(wand);
-    return -1;
-  }
-
   if (MagickSetImageColorspace(wand, LabColorspace) == MagickFalse) {
     DestroyMagickWand(wand);
     return -1;
   }
 
-  size_t colors = 8;
+  const size_t colors = 8;
 
-  for (size_t tries = 0; tries < 20; tries++) {
-    size_t color_count = colors + tries;
-    if (MagickQuantizeImage(wand, color_count, LabColorspace, color_count * 2,
-                            FloydSteinbergDitherMethod,
-                            MagickFalse) != MagickFalse) {
-      break;
-    }
-    if (tries == 19) {
-      DestroyMagickWand(wand);
-      return -1;
-    }
+  if (MagickQuantizeImage(wand, colors, LabColorspace, 0,
+                          FloydSteinbergDitherMethod,
+                          MagickFalse) == MagickFalse) {
+    DestroyMagickWand(wand);
+    return -1;
   }
 
   PixelWand *pixel = NewPixelWand();

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static bool has_supported_image_extension(const char *filename) {
   const char *extension = strrchr(filename, '.');
@@ -48,11 +49,19 @@ static int mkdir_p(const char *path, mode_t mode) {
   char *p = NULL;
   size_t len;
 
-  snprintf(tmp, sizeof(tmp), "%s", path);
+  if (!path || path[0] == '\0') {
+    errno = EINVAL;
+    return -1;
+  }
+
+  if (snprintf(tmp, sizeof(tmp), "%s", path) >= (int)sizeof(tmp)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
   len = strlen(tmp);
 
-  if (tmp[len - 1] == '/') {
-    tmp[len - 1] = 0;
+  while (len > 1 && tmp[len - 1] == '/') {
+    tmp[--len] = '\0';
   }
 
   for (p = tmp + 1; *p; p++) {
@@ -75,18 +84,20 @@ int validate_or_create_dir(const char *dir_in) {
     return -1;
   }
 
-  const char *dir = expand_home(dir_in);
+  char *dir = expand_home(dir_in);
   if (!dir) {
     errno = ENAMETOOLONG;
     return -1;
   }
 
+  int result = 0;
   if (mkdir_p(dir, 0700) != 0 && errno != EEXIST) {
     perror("Failed to create directory");
-    return -1;
+    result = -1;
   }
 
-  return 0;
+  free(dir);
+  return result;
 }
 
 char *get_random_image_path(const char *directory_in) {
@@ -100,6 +111,7 @@ char *get_random_image_path(const char *directory_in) {
   struct dirent *dir;
   char **image_files = NULL;
   int count = 0;
+  int capacity = 0;
   char *random_image_path = NULL;
 
   d = opendir(directory);
@@ -126,20 +138,25 @@ char *get_random_image_path(const char *directory_in) {
       return NULL;
     }
 
-    char **resized = realloc(image_files, sizeof(char *) * (count + 1));
-    if (!resized) {
-      logging(ERROR, "Memory allocation failed for image files.\n");
-      free(name);
-      closedir(d);
-      free(directory);
-      for (int i = 0; i < count; i++) {
-        free(image_files[i]);
+    if (count == capacity) {
+      int new_capacity = capacity ? capacity * 2 : 32;
+      char **resized =
+          realloc(image_files, sizeof(char *) * (size_t)new_capacity);
+      if (!resized) {
+        logging(ERROR, "Memory allocation failed for image files.\n");
+        free(name);
+        closedir(d);
+        free(directory);
+        for (int i = 0; i < count; i++) {
+          free(image_files[i]);
+        }
+        free(image_files);
+        return NULL;
       }
-      free(image_files);
-      return NULL;
+      image_files = resized;
+      capacity = new_capacity;
     }
 
-    image_files = resized;
     image_files[count] = name;
     count++;
   }
@@ -151,7 +168,8 @@ char *get_random_image_path(const char *directory_in) {
     return NULL;
   }
 
-  unsigned int seed = time(NULL);
+  unsigned int seed =
+      (unsigned int)time(NULL) ^ (unsigned int)getpid();
   int random_index = rand_r(&seed) % count;
   char *selected_file = image_files[random_index];
 
@@ -184,19 +202,28 @@ char *normalize_cli_path(const char *path) {
 }
 
 char *build_path(const char *path1, const char *path2) {
+  if (!path1)
+    path1 = "";
+  if (!path2)
+    path2 = "";
+
   size_t len1 = strlen(path1);
   size_t len2 = strlen(path2);
-  char *new_path = malloc(len1 + len2 + 2);
+  bool needs_separator =
+      len1 > 0 && len2 > 0 && path1[len1 - 1] != '/' && path2[0] != '/';
+
+  size_t buffer_size = len1 + len2 + (needs_separator ? 1 : 0) + 1;
+  char *new_path = malloc(buffer_size);
   if (!new_path) {
     logging(ERROR, "Memory allocation failed for build_path.\n");
     return NULL;
   }
-  snprintf(new_path, len1 + len2 + 2, "%s", path1);
-  if (new_path[len1 - 1] != '/' && path2[0] != '/') {
-    snprintf(new_path + strlen(new_path), len1 + len2 + 2 - strlen(new_path),
-             "%s", "/");
+
+  size_t written = (size_t)snprintf(new_path, buffer_size, "%s", path1);
+  if (needs_separator) {
+    new_path[written++] = '/';
+    new_path[written] = '\0';
   }
-  snprintf(new_path + strlen(new_path), len1 + len2 + 2 - strlen(new_path),
-           "%s", path2);
+  snprintf(new_path + written, buffer_size - written, "%s", path2);
   return new_path;
 }

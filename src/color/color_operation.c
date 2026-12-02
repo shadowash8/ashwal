@@ -41,30 +41,35 @@ float w3_luminance(Color clr) {
   return 0.2126f * channels[0] + 0.7152f * channels[1] + 0.0722f * channels[2];
 }
 
-Color binary_luminance_adjust(float luminance_desired, float hue, float s_min,
-                              float s_max, float v_min, float v_max,
-                              int iterations) {
-  HSV result = {hue, (s_min + s_max) / 2, (v_min + v_max) / 2, 1.0f};
+static Color blend_colors(Color from, Color to, float amount) {
+  amount = clamp_value(amount);
+  return (Color){
+      .red = clamp_byte(from.red + (to.red - from.red) * amount),
+      .green = clamp_byte(from.green + (to.green - from.green) * amount),
+      .blue = clamp_byte(from.blue + (to.blue - from.blue) * amount),
+  };
+}
 
-  for (int i = 0; i < iterations; i++) {
-    result.s = (s_min + s_max) / 2.0f;
-    result.v = (v_min + v_max) / 2.0f;
-
-    Color test_color = hsv_to_rgb(result);
-    float current_lum = w3_luminance(test_color);
-
-    if (current_lum >= luminance_desired) {
-      s_min = result.s;
-      v_max = result.v;
-    } else {
-      s_max = result.s;
-      v_min = result.v;
-    }
+Color ensure_contrast_color(Color fg, Color bg, float ratio) {
+  if (ratio <= 1.0f) {
+    return fg;
   }
 
-  result.s = (s_min + s_max) / 2.0f;
-  result.v = (v_min + v_max) / 2.0f;
-  return hsv_to_rgb(result);
+  // Blend towards white on dark backgrounds and towards black on light ones.
+  // This preserves hue while lowering saturation as much as needed, which is
+  // something a value-only binary search cannot do for saturated blues.
+  bool dark_bg = w3_luminance(bg) < 0.5f;
+  Color target = dark_bg ? (Color){255, 255, 255} : (Color){0, 0, 0};
+  Color result = fg;
+
+  for (int i = 0; i < 64; i++) {
+    if (calculate_contrast_ratio(result, bg) >= ratio) {
+      break;
+    }
+    result = blend_colors(result, target, 0.06f);
+  }
+
+  return result;
 }
 
 float calculate_contrast_ratio(Color color1, Color color2) {

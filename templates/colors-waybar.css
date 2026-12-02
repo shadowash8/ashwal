@@ -2,6 +2,11 @@
 @define-color background {background};
 @define-color cursor {cursor};
 
+/* Semantic aliases: use these for text and accents in Waybar styles. */
+@define-color text {foreground};
+@define-color subtext {color7};
+@define-color accent {color12};
+
 @define-color color0 {color0};
 @define-color color1 {color1};
 @define-color color2 {color2};
